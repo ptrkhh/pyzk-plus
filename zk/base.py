@@ -857,6 +857,51 @@ class ZK(object):
             pass
         return True
 
+    def set_attendances(self, records):
+        """
+        write many attendance records (CMD_SET_DATA per record) with the
+        device disabled, then refresh once. EXPERIMENTAL.
+
+        Every payload is built before the device is touched, so an invalid
+        record (bad user_id, missing key, non-datetime timestamp) raises
+        before anything is written.
+
+        Any exception raised after the device was disabled carries
+        ``exc.written``: the records the device acknowledged. Records not
+        in ``exc.written`` are unconfirmed and the one in flight may be
+        stored, so read back with get_attendance() before retrying any of
+        them. If the error came from enable_device(), the terminal may
+        still be disabled: reconnect and call enable_device().
+
+        :param records: iterable of dicts with set_attendance() arguments
+            (user_id, timestamp, optional punch, status, work_code)
+        :return: list of records the device refused (empty = all written)
+        """
+        payloads = [(record, self.__attendance_payload(**record)) for record in records]
+        if not payloads:
+            return []
+        written, refused = [], []
+        self.disable_device()
+        try:
+            try:
+                for record, payload in payloads:
+                    cmd_response = self.__send_command(const.CMD_SET_DATA, payload)
+                    if cmd_response.get('code') == const.CMD_ACK_OK:
+                        written.append(record)
+                    else:
+                        refused.append(record)
+            finally:
+                if written:
+                    try:
+                        self.refresh_data()
+                    except (ZKErrorResponse, ZKNetworkError):
+                        pass
+                self.enable_device()
+        except BaseException as e:
+            e.written = written
+            raise
+        return refused
+
     def test_voice(self, index=0):
         """
         play test voice:\n

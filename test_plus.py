@@ -80,5 +80,60 @@ class SetAttendanceTest(unittest.TestCase):
         self.assertEqual(sent(socket), [])
 
 
+R1 = {'user_id': '10', 'timestamp': TS}
+R2 = {'user_id': '11', 'timestamp': TS, 'punch': 1}
+D, E, S, F = const.CMD_DISABLEDEVICE, const.CMD_ENABLEDEVICE, 3001, const.CMD_REFRESHDATA
+
+
+@patch('zk.base.socket')
+@patch('zk.base.ZK_helper')
+class SetAttendancesTest(unittest.TestCase):
+
+    def test_all_written(self, helper, socket):
+        zk = connected(socket, helper, [ACK] * 5)
+        self.assertEqual(zk.set_attendances([R1, R2]), [])
+        self.assertEqual([c for c, _ in sent(socket)], [D, S, S, F, E])
+
+    def test_one_refused(self, helper, socket):
+        zk = connected(socket, helper, [ACK, NAK, ACK, ACK, ACK])
+        self.assertEqual(zk.set_attendances([R1, R2]), [R1])
+        self.assertEqual([c for c, _ in sent(socket)], [D, S, S, F, E])
+
+    def test_all_refused_no_refresh(self, helper, socket):
+        zk = connected(socket, helper, [ACK, NAK, NAK, ACK])
+        self.assertEqual(zk.set_attendances([R1, R2]), [R1, R2])
+        self.assertEqual([c for c, _ in sent(socket)], [D, S, S, E])
+
+    def test_invalid_record_before_disable(self, helper, socket):
+        zk = connected(socket, helper, [])
+        for bad in [{'user_id': '', 'timestamp': TS}, {'user_id': '10'},
+                    {'user_id': '10', 'timestamp': '2026-12-01'}]:
+            self.assertRaises((ValueError, TypeError), zk.set_attendances, [R1, bad])
+        self.assertEqual(sent(socket), [])
+
+    def test_network_error_mid_batch_carries_written(self, helper, socket):
+        zk = connected(socket, helper, [ACK, ACK, Exception('timed out'), ACK, ACK])
+        with self.assertRaises(ZKNetworkError) as cm:
+            zk.set_attendances([R1, R2])
+        self.assertEqual(cm.exception.written, [R1])
+        self.assertEqual([c for c, _ in sent(socket)], [D, S, S, F, E])
+
+    def test_enable_failure_carries_written(self, helper, socket):
+        zk = connected(socket, helper, [ACK, ACK, ACK, NAK])
+        with self.assertRaises(ZKErrorResponse) as cm:
+            zk.set_attendances([R1])
+        self.assertEqual(cm.exception.written, [R1])
+
+    def test_generator_records(self, helper, socket):
+        zk = connected(socket, helper, [ACK] * 5)
+        self.assertEqual(zk.set_attendances(r for r in [R1, R2]), [])
+        self.assertEqual([c for c, _ in sent(socket)].count(S), 2)
+
+    def test_empty_records_touch_nothing(self, helper, socket):
+        zk = connected(socket, helper, [])
+        self.assertEqual(zk.set_attendances([]), [])
+        self.assertEqual(sent(socket), [])
+
+
 if __name__ == '__main__':
     unittest.main()
