@@ -902,6 +902,41 @@ class ZK(object):
             raise
         return refused
 
+    def delete_attendance_range(self, start, end):
+        """
+        delete the attendance records of every user between start and end
+        (CMD_TIME_ATTLOG_DELE), then refresh. EXPERIMENTAL: not verified
+        on any device; whether the bounds are inclusive is unknown.
+
+        :param start: python datetime, terminal-local (tzinfo is ignored)
+        :param end: python datetime, terminal-local (tzinfo is ignored)
+        :return: True if the device acknowledged the delete
+        """
+        if start > end:
+            raise ValueError("start must not be after end")
+        command_string = pack(b'<II', self.__encode_time(start), self.__encode_time(end))
+        cmd_response = self.__send_command(const.CMD_TIME_ATTLOG_DELE, command_string)
+        if cmd_response.get('code') != const.CMD_ACK_OK:
+            raise ZKErrorResponse("can't delete attendance range")
+        self.refresh_data()
+        return True
+
+    def delete_attendance_before(self, timestamp):
+        """
+        delete the attendance records of every user up to timestamp
+        (CMD_TIMEPOINT_ATTLOG_DELE), then refresh. EXPERIMENTAL: not
+        verified on any device; whether the bound is inclusive is unknown.
+
+        :param timestamp: python datetime, terminal-local (tzinfo is ignored)
+        :return: True if the device acknowledged the delete
+        """
+        command_string = pack(b'<I', self.__encode_time(timestamp))
+        cmd_response = self.__send_command(const.CMD_TIMEPOINT_ATTLOG_DELE, command_string)
+        if cmd_response.get('code') != const.CMD_ACK_OK:
+            raise ZKErrorResponse("can't delete attendance")
+        self.refresh_data()
+        return True
+
     def test_voice(self, index=0):
         """
         play test voice:\n

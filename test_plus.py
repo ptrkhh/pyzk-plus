@@ -135,5 +135,35 @@ class SetAttendancesTest(unittest.TestCase):
         self.assertEqual(sent(socket), [])
 
 
+START, END = datetime(2026, 12, 1), datetime(2026, 12, 1, 23, 59, 59)
+
+
+@patch('zk.base.socket')
+@patch('zk.base.ZK_helper')
+class DeleteAttendanceTest(unittest.TestCase):
+
+    def test_range_payload_and_refresh(self, helper, socket):
+        zk = connected(socket, helper, [ACK, ACK])
+        self.assertIs(zk.delete_attendance_range(START, END), True)
+        self.assertEqual(sent(socket), [(10005, pack('<II', 865123200, 865209599)),
+                                        (const.CMD_REFRESHDATA, b'')])
+
+    def test_before_payload(self, helper, socket):
+        zk = connected(socket, helper, [ACK, ACK])
+        zk.delete_attendance_before(END)
+        self.assertEqual(sent(socket)[0], (10006, pack('<I', 865209599)))
+
+    def test_refused_raises_no_refresh(self, helper, socket):
+        zk = connected(socket, helper, [NAK, NAK])
+        self.assertRaises(ZKErrorResponse, zk.delete_attendance_range, START, END)
+        self.assertRaises(ZKErrorResponse, zk.delete_attendance_before, END)
+        self.assertEqual([c for c, _ in sent(socket)], [10005, 10006])
+
+    def test_reversed_range(self, helper, socket):
+        zk = connected(socket, helper, [])
+        self.assertRaises(ValueError, zk.delete_attendance_range, END, START)
+        self.assertEqual(sent(socket), [])
+
+
 if __name__ == '__main__':
     unittest.main()
