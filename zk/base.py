@@ -830,13 +830,47 @@ class ZK(object):
             raise ZKErrorResponse("can't refresh data")
 
     # Ported from taha-rafi/php-zkteco (MIT), see NOTICE
+    def __drop_connection(self):
+        """
+        mark the connection closed and close the socket. Used after a
+        network error: pyzk does not match reply ids, so a late reply
+        would otherwise be read as the answer to the next command.
+        """
+        self.is_connect = False
+        try:
+            self.__sock.close()
+        except Exception:
+            pass
+
+    def __send_or_drop(self, command, command_string=b'', response_size=1024):
+        try:
+            return self.__send_command(command, command_string, response_size)
+        except ZKNetworkError:
+            self.__drop_connection()
+            raise
+
+    def __refresh_or_drop(self):
+        try:
+            return self.refresh_data()
+        except ZKNetworkError:
+            self.__drop_connection()
+            raise
+
+    def __encode_wall_time(self, t):
+        # __encode_time keeps only year % 100, so other years would wrap
+        if not 2000 <= t.year <= 2099:
+            raise ValueError("year must be 2000-2099, got %r" % (t,))
+        return self.__encode_time(t)
+
     def __attendance_payload(self, user_id, timestamp, punch=0, status=1, work_code=0):
         """
         build the CMD_SET_DATA payload for one ATT_LOG record
         """
+        if isinstance(user_id, bool) or not isinstance(user_id, (str, int)):
+            raise TypeError("user_id must be str or int, got %r" % (user_id,))
         user_id = str(user_id)
-        if not user_id or any(c in user_id for c in '\t\r\n\x00'):
-            raise ValueError("user_id must be non-empty and contain no tab, CR, LF or NUL: %r" % user_id)
+        if not user_id or user_id != user_id.strip() or any(c in user_id for c in '\t\r\n\x00'):
+            raise ValueError("user_id must be non-empty, without surrounding spaces, tab, CR, LF or NUL: %r" % user_id)
         if not isinstance(timestamp, datetime):
             raise TypeError("timestamp must be a datetime, got %r" % (timestamp,))
         payload = "TableName=ATT_LOG\r\nUser_PIN=%s\tVerify_Type=%d\tVerify_Time=%s\tStatus=%d\tWork_Code_ID=%d\x00" % (
@@ -854,8 +888,9 @@ class ZK(object):
         (taha-rafi ``state``).
 
         A punch cannot be removed one by one. On ZKNetworkError the
-        outcome is unknown: the device may have stored the punch. Read
-        back with get_attendance() before any retry.
+        outcome is unknown: the device may have stored the punch. The
+        connection is closed; reconnect and read back with
+        get_attendance() before any retry.
 
         :param user_id: user id (PIN) as shown on the device, str or int
         :param timestamp: python datetime, terminal-local wall time
@@ -865,14 +900,15 @@ class ZK(object):
         :param work_code: work code id
         :return: True once the device acknowledged the record. The
             refresh that follows is best effort; if a read-back does not
-            show the punch, call refresh_data() and read again.
+            show the punch, call refresh_data() and read again. If the
+            refresh timed out, the connection is closed: reconnect first.
         """
         payload = self.__attendance_payload(user_id, timestamp, punch, status, work_code)
-        cmd_response = self.__send_command(const.CMD_SET_DATA, payload)
+        cmd_response = self.__send_or_drop(const.CMD_SET_DATA, payload)
         if cmd_response.get('code') != const.CMD_ACK_OK:
             raise ZKErrorResponse("can't set attendance")
         try:
-            self.refresh_data()
+            self.__refresh_or_drop()
         except (ZKErrorResponse, ZKNetworkError):
             pass
         return True
@@ -886,12 +922,15 @@ class ZK(object):
         record (bad user_id, missing key, non-datetime timestamp) raises
         before anything is written.
 
-        Any exception raised after the device was disabled carries
+        Any exception raised once the device is being disabled carries
         ``exc.written``: the records the device acknowledged. Records not
         in ``exc.written`` are unconfirmed and the one in flight may be
         stored, so read back with get_attendance() before retrying any of
-        them. If the error came from enable_device(), the terminal may
-        still be disabled: reconnect and call enable_device().
+        them. enable_device() is always sent, even if disabling failed.
+        After a network error the connection is closed (once
+        enable_device() was sent): reconnect before reading back. If the
+        error came from enable_device(), the terminal may still be
+        disabled: reconnect and call enable_device().
 
         :param records: iterable of dicts with set_attendance() arguments
             (user_id, timestamp, optional punch, status, work_code)
@@ -901,11 +940,12 @@ class ZK(object):
         if not payloads:
             return []
         written, refused = [], []
-        self.disable_device()
+        lost = False  # refresh timed out; drop the connection after enabling
         try:
             try:
+                self.disable_device()
                 for record, payload in payloads:
-                    cmd_response = self.__send_command(const.CMD_SET_DATA, payload)
+                    cmd_response = self.__send_command(const.CMD_SET_DATA, payload, 1024)
                     if cmd_response.get('code') == const.CMD_ACK_OK:
                         written.append(record)
                     else:
@@ -914,12 +954,18 @@ class ZK(object):
                 if written:
                     try:
                         self.refresh_data()
-                    except (ZKErrorResponse, ZKNetworkError):
+                    except ZKErrorResponse:
                         pass
+                    except ZKNetworkError:
+                        lost = True
                 self.enable_device()
         except BaseException as e:
             e.written = written
+            if lost or isinstance(e, ZKNetworkError):
+                self.__drop_connection()
             raise
+        if lost:
+            self.__drop_connection()
         return refused
 
     def delete_attendance_range(self, start, end):
@@ -928,17 +974,18 @@ class ZK(object):
         (CMD_TIME_ATTLOG_DELE), then refresh. EXPERIMENTAL: not verified
         on any device; whether the bounds are inclusive is unknown.
 
-        :param start: python datetime, terminal-local (tzinfo is ignored)
-        :param end: python datetime, terminal-local (tzinfo is ignored)
+        :param start: python datetime, terminal-local wall time, year
+            2000-2099 (tzinfo is ignored)
+        :param end: python datetime, same rules as start
         :return: True if the device acknowledged the delete
         """
+        start, end = self.__encode_wall_time(start), self.__encode_wall_time(end)
         if start > end:
             raise ValueError("start must not be after end")
-        command_string = pack(b'<II', self.__encode_time(start), self.__encode_time(end))
-        cmd_response = self.__send_command(const.CMD_TIME_ATTLOG_DELE, command_string)
+        cmd_response = self.__send_or_drop(const.CMD_TIME_ATTLOG_DELE, pack(b'<II', start, end))
         if cmd_response.get('code') != const.CMD_ACK_OK:
             raise ZKErrorResponse("can't delete attendance range")
-        self.refresh_data()
+        self.__refresh_or_drop()
         return True
 
     def delete_attendance_before(self, timestamp):
@@ -947,18 +994,19 @@ class ZK(object):
         (CMD_TIMEPOINT_ATTLOG_DELE), then refresh. EXPERIMENTAL: not
         verified on any device; whether the bound is inclusive is unknown.
 
-        :param timestamp: python datetime, terminal-local (tzinfo is ignored)
+        :param timestamp: python datetime, terminal-local wall time, year
+            2000-2099 (tzinfo is ignored)
         :return: True if the device acknowledged the delete
         """
-        command_string = pack(b'<I', self.__encode_time(timestamp))
-        cmd_response = self.__send_command(const.CMD_TIMEPOINT_ATTLOG_DELE, command_string)
+        command_string = pack(b'<I', self.__encode_wall_time(timestamp))
+        cmd_response = self.__send_or_drop(const.CMD_TIMEPOINT_ATTLOG_DELE, command_string)
         if cmd_response.get('code') != const.CMD_ACK_OK:
             raise ZKErrorResponse("can't delete attendance")
-        self.refresh_data()
+        self.__refresh_or_drop()
         return True
 
     def __simple_command(self, command, command_string, error):
-        cmd_response = self.__send_command(command, command_string)
+        cmd_response = self.__send_or_drop(command, command_string)
         if cmd_response.get('code') != const.CMD_ACK_OK:
             raise ZKErrorResponse(error)
         return True
@@ -971,7 +1019,7 @@ class ZK(object):
         :return: str, the option value
         """
         command_string = (key + '\x00').encode(self.encoding)
-        cmd_response = self.__send_command(const.CMD_OPTIONS_RRQ, command_string, 1024)
+        cmd_response = self.__send_or_drop(const.CMD_OPTIONS_RRQ, command_string)
         if cmd_response.get('code') != const.CMD_ACK_OK:
             raise ZKErrorResponse("can't read option %s" % key)
         value = self.__data.split(b'=', 1)[-1].split(b'\x00')[0]

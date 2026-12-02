@@ -47,9 +47,14 @@ conn.disconnect()
 ```
 
 Attendance writes cannot be undone one record at a time. If `set_attendance`
-raises `ZKNetworkError`, the device may still have stored the record: read back
-with `get_attendance()` before retrying. `set_attendances` attaches the records
-the device acknowledged to the exception as `exc.written`.
+raises `ZKNetworkError`, the device may still have stored the record. The new
+methods close the connection after any network error (a late reply would
+otherwise be read as the answer to the next command), so reconnect, then read
+back with `get_attendance()` before retrying. `set_attendances` attaches the
+records the device acknowledged to the exception as `exc.written`.
+
+The delete methods accept years 2000-2099 only: the device stores the year as
+two digits, so other years would wrap around.
 
 ## Hardware verification
 

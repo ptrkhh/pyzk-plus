@@ -2,12 +2,12 @@
 # -*- coding: utf-8 -*-
 """Tests for the pyzk-plus additions. Sockets are mocked; no device is touched."""
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from struct import pack, unpack
 from unittest.mock import patch
 
 from zk import ZK, const
-from zk.exception import ZKErrorResponse, ZKNetworkError
+from zk.exception import ZKErrorConnection, ZKErrorResponse, ZKNetworkError
 
 ACK = pack('<4H', const.CMD_ACK_OK, 0, 0xfb2f, 0)
 NAK = pack('<4H', const.CMD_ACK_ERROR, 0, 0xfb2f, 0)
@@ -21,6 +21,7 @@ def connected(socket, helper, replies):
     zk = ZK('192.168.1.201', force_udp=True)
     zk.connect()
     socket.return_value.sendto.reset_mock()
+    socket.return_value.recv.reset_mock()
     return zk
 
 
@@ -240,6 +241,102 @@ class ConnectRetryTest(unittest.TestCase):
     def test_attempts_below_one(self, helper, socket, time):
         zk = self._zk(helper, socket, [])
         self.assertRaises(ValueError, zk.connect, attempts=0)
+
+
+
+def recv_size(socket, n):
+    """response_size passed to the n-th recv after connect."""
+    return socket.return_value.recv.call_args_list[n][0][0]
+
+
+@patch('zk.base.socket')
+@patch('zk.base.ZK_helper')
+class ReviewFixTest(unittest.TestCase):
+
+    # 1: __encode_time keeps only year % 100
+    def test_delete_before_rejects_year_outside_2000_2099(self, helper, socket):
+        zk = connected(socket, helper, [])
+        for bad in [datetime(1999, 12, 31), datetime(2100, 1, 1)]:
+            self.assertRaises(ValueError, zk.delete_attendance_before, bad)
+        self.assertEqual(sent(socket), [])
+
+    def test_delete_range_rejects_year_outside_2000_2099(self, helper, socket):
+        zk = connected(socket, helper, [])
+        self.assertRaises(ValueError, zk.delete_attendance_range, datetime(1970, 1, 1), END)
+        self.assertEqual(sent(socket), [])
+
+    def test_delete_range_compares_wall_time(self, helper, socket):
+        zk = connected(socket, helper, [])
+        start = datetime(2026, 12, 1, 10, tzinfo=timezone(timedelta(hours=7)))
+        end = datetime(2026, 12, 1, 5, tzinfo=timezone.utc)
+        self.assertRaises(ValueError, zk.delete_attendance_range, start, end)
+        self.assertEqual(sent(socket), [])
+
+    # 2: user_id types and whitespace
+    def test_bad_user_id_types(self, helper, socket):
+        zk = connected(socket, helper, [])
+        for bad in [None, b'10', True, 10.0]:
+            self.assertRaises(TypeError, zk.set_attendance, bad, TS)
+        for bad in [' 10', '10 ']:
+            self.assertRaises(ValueError, zk.set_attendance, bad, TS)
+        self.assertEqual(sent(socket), [])
+
+    # 3: a timeout drops the connection so a late reply cannot shift later answers
+    def test_write_timeout_drops_connection(self, helper, socket):
+        zk = connected(socket, helper, [Exception('timed out')])
+        self.assertRaises(ZKNetworkError, zk.set_attendance, '10', TS)
+        self.assertFalse(zk.is_connect)
+        socket.return_value.close.assert_called()
+        self.assertRaises(ZKErrorConnection, zk.set_attendance, '11', TS)
+        self.assertEqual([c for c, _ in sent(socket)], [3001])
+
+    def test_refresh_timeout_returns_true_and_drops_connection(self, helper, socket):
+        zk = connected(socket, helper, [ACK, Exception('timed out')])
+        self.assertIs(zk.set_attendance('10', TS), True)
+        self.assertFalse(zk.is_connect)
+
+    def test_batch_timeout_sends_enable_then_drops(self, helper, socket):
+        zk = connected(socket, helper, [ACK, ACK, Exception('timed out'), ACK, ACK])
+        self.assertRaises(ZKNetworkError, zk.set_attendances, [R1, R2])
+        self.assertEqual([c for c, _ in sent(socket)][-1], const.CMD_ENABLEDEVICE)
+        self.assertFalse(zk.is_connect)
+
+    def test_batch_refresh_timeout_drops_after_enable(self, helper, socket):
+        zk = connected(socket, helper, [ACK, ACK, Exception('timed out'), ACK])
+        self.assertEqual(zk.set_attendances([R1]), [])
+        self.assertEqual([c for c, _ in sent(socket)], [D, S, F, E])
+        self.assertFalse(zk.is_connect)
+
+    def test_single_command_timeout_drops_connection(self, helper, socket):
+        for call in [lambda zk: zk.delete_attendance_before(END), lambda zk: zk.sleep(),
+                     lambda zk: zk.get_option('~OS')]:
+            zk = connected(socket, helper, [Exception('timed out')])
+            self.assertRaises(ZKNetworkError, call, zk)
+            self.assertFalse(zk.is_connect)
+
+    # 4: lost disable reply still sends enable
+    def test_disable_timeout_still_sends_enable(self, helper, socket):
+        zk = connected(socket, helper, [Exception('timed out'), ACK])
+        with self.assertRaises(ZKNetworkError) as cm:
+            zk.set_attendances([R1])
+        self.assertEqual([c for c, _ in sent(socket)], [D, E])
+        self.assertEqual(cm.exception.written, [])
+
+    # 5: replies read with a 1024-byte buffer, like the PHP path verified on hardware
+    def test_new_commands_read_1024(self, helper, socket):
+        zk = connected(socket, helper, [ACK, ACK])
+        zk.set_attendance('10', TS)
+        self.assertEqual(recv_size(socket, 0), 1024)
+        zk = connected(socket, helper, [ACK] * 4)
+        zk.set_attendances([R1])
+        self.assertEqual(recv_size(socket, 1), 1024)
+        for call in [lambda zk: zk.delete_attendance_range(START, END),
+                     lambda zk: zk.delete_attendance_before(END),
+                     lambda zk: zk.set_option('A', 1), lambda zk: zk.sleep(),
+                     lambda zk: zk.resume(), lambda zk: zk.clear_admin()]:
+            zk = connected(socket, helper, [ACK, ACK])
+            call(zk)
+            self.assertEqual(recv_size(socket, 0), 1024)
 
 
 if __name__ == '__main__':
