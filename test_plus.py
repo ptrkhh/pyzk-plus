@@ -204,5 +204,43 @@ class DeviceCommandTest(unittest.TestCase):
             self.assertRaises(ZKErrorResponse, call)
 
 
+@patch('zk.base.time')
+@patch('zk.base.socket')
+@patch('zk.base.ZK_helper')
+class ConnectRetryTest(unittest.TestCase):
+
+    def _zk(self, helper, socket, replies):
+        helper.return_value.test_ping.return_value = True
+        socket.return_value.recv.side_effect = replies
+        return ZK('192.168.1.201', force_udp=True)
+
+    def test_default_single_attempt(self, helper, socket, time):
+        zk = self._zk(helper, socket, [Exception('t'), ACK])
+        self.assertRaises(ZKNetworkError, zk.connect)
+        self.assertEqual(socket.return_value.sendto.call_count, 1)
+        time.sleep.assert_not_called()
+
+    def test_retries_then_connects(self, helper, socket, time):
+        zk = self._zk(helper, socket, [Exception('t'), Exception('t'), ACK])
+        self.assertIs(zk.connect(attempts=3), zk)
+        self.assertEqual([c[0][0] for c in time.sleep.call_args_list], [0.5, 1.0])
+        self.assertGreaterEqual(socket.return_value.close.call_count, 2)
+
+    def test_gives_up_after_attempts(self, helper, socket, time):
+        zk = self._zk(helper, socket, [Exception('t')] * 3)
+        self.assertRaises(ZKNetworkError, zk.connect, attempts=3, retry_delay=2)
+        self.assertEqual([c[0][0] for c in time.sleep.call_args_list], [2, 4])
+
+    def test_auth_error_not_retried(self, helper, socket, time):
+        unauth = pack('<4H', const.CMD_ACK_UNAUTH, 0, 0xfb2f, 0)
+        zk = self._zk(helper, socket, [unauth, unauth])
+        self.assertRaises(ZKErrorResponse, zk.connect, attempts=3)
+        time.sleep.assert_not_called()
+
+    def test_attempts_below_one(self, helper, socket, time):
+        zk = self._zk(helper, socket, [])
+        self.assertRaises(ValueError, zk.connect, attempts=0)
+
+
 if __name__ == '__main__':
     unittest.main()

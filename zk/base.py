@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 import sys
+import time
 from datetime import datetime
 from socket import AF_INET, SOCK_DGRAM, SOCK_STREAM, socket, timeout
 from struct import pack, unpack
@@ -356,12 +357,31 @@ class ZK(object):
         )
         return d
 
-    def connect(self):
+    def connect(self, attempts=1, retry_delay=0.5):
         """
         connect to the device
 
-        :return: bool
+        :param attempts: total number of tries; a try is repeated only
+            on ZKNetworkError
+        :param retry_delay: seconds to wait before try n+1, multiplied by n
+        :return: the connected ZK instance
         """
+        if attempts < 1:
+            raise ValueError("attempts must be >= 1")
+        for attempt in range(1, attempts + 1):
+            try:
+                return self.__connect_once()
+            except ZKNetworkError:
+                if self.__sock:
+                    try:
+                        self.__sock.close()
+                    except Exception:
+                        pass
+                if attempt == attempts:
+                    raise
+                time.sleep(retry_delay * attempt)
+
+    def __connect_once(self):
         self.end_live_capture = False
         if not self.ommit_ping and not self.helper.test_ping():
             raise ZKNetworkError("can't reach device (ping %s)" % self.__address[0])
