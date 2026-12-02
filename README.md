@@ -1,3 +1,78 @@
+# pyzk-plus
+
+`pyzk-plus` is a fork of [pyzk](https://github.com/fananimi/pyzk) with extra
+device commands ported from
+[taha-rafi/php-zkteco](https://github.com/taha-rafi/php-zkteco): writing
+attendance records, deleting attendance by time, reading and writing device
+options, sleep/resume, clear admin, and connection retries. Everything else is
+upstream pyzk, unchanged.
+
+## Installation
+
+```sh
+pip uninstall pyzk
+pip install pyzk-plus
+```
+
+The import name stays `zk`, so existing pyzk code keeps working. Because both
+packages install `zk/`, pyzk and pyzk-plus cannot be installed together.
+
+## Added methods
+
+| Method | What it does |
+|---|---|
+| `connect(attempts=1, retry_delay=0.5)` | Retries on network errors; waits `retry_delay * n` before try n+1. Default is one try, as in pyzk. |
+| `get_option(key)` | Reads one device option, e.g. `'~DeviceName'`, `'~Platform'`, `'~OS'`. |
+| `get_os_version()` | `get_option('~OS')`. |
+| `set_option(key, value)` | Writes one device option. Changes device configuration. |
+| `set_attendance(user_id, timestamp, punch=0, status=1, work_code=0)` | Writes one attendance record into the device. |
+| `set_attendances(records)` | Writes many records with the device disabled, refreshes once, returns the refused records. |
+| `delete_attendance_range(start, end)` | Deletes **every user's** records between `start` and `end`. |
+| `delete_attendance_before(timestamp)` | Deletes **every user's** records up to `timestamp`. |
+| `sleep()` / `resume()` | Puts the device into idle state / wakes it. |
+| `clear_admin()` | Removes admin rights from **every user** on the device. |
+
+```python
+from datetime import datetime
+from zk import ZK
+
+conn = ZK('192.168.1.201', port=4370).connect(attempts=3)
+print(conn.get_device_name(), conn.get_os_version())
+
+# punch = in/out state (0 check-in, 1 check-out); status = verify type (1 fingerprint),
+# the same meaning as the fields of zk.attendance.Attendance.
+# timestamp is terminal-local wall time; tzinfo is ignored.
+conn.set_attendance('10', datetime(2026, 12, 1, 8, 54, 26), punch=0, status=1)
+conn.disconnect()
+```
+
+Attendance writes cannot be undone one record at a time. If `set_attendance`
+raises `ZKNetworkError`, the device may still have stored the record: read back
+with `get_attendance()` before retrying. `set_attendances` attaches the records
+the device acknowledged to the exception as `exc.written`.
+
+## Hardware verification
+
+| Method | Status |
+|---|---|
+| `get_option`, `get_os_version` | Verified on X100-C (platform ZMM200_TFT): `~DeviceName` gives `X100-C` and `~Platform` gives `ZMM200_TFT`, matching `get_device_name()` and `get_platform()`; `~OS` gives `1`. |
+| `set_attendance`, `set_attendances` | **Experimental.** The same command and payload wrote records on an X100-C through the PHP library; this Python code has not run on hardware yet. |
+| `delete_attendance_range`, `delete_attendance_before` | **Experimental.** Not verified on any device. Whether the bounds are inclusive is unknown. |
+| `set_option`, `sleep`, `resume`, `clear_admin` | **Experimental.** Not verified on any device. |
+| `connect(attempts=...)` | Client-side only; covered by unit tests. |
+
+If you try a method on a device, please open an issue with the device model and
+the result.
+
+## License
+
+GPL-2.0, like pyzk. The ported methods come from taha-rafi/php-zkteco (MIT);
+see [NOTICE](NOTICE).
+
+---
+
+*The upstream pyzk README follows.*
+
 # pyzk
 
 [![Build Status](https://travis-ci.org/fananimi/pyzk.svg?branch=master)](https://travis-ci.org/fananimi/pyzk)

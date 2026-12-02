@@ -1,5 +1,15 @@
 Changelog
 =========
+Version 0.10.0 (pyzk-plus)
+--------------------------
+* First release of the pyzk-plus fork (import name stays `zk`)
+* set_attendance / set_attendances: write attendance records (CMD_SET_DATA), experimental
+* delete_attendance_range / delete_attendance_before: delete attendance by time, experimental
+* get_option / set_option / get_os_version: read and write device options
+* sleep / resume / clear_admin
+* connect(attempts=1, retry_delay=0.5): retry on network errors
+* Ported from taha-rafi/php-zkteco (MIT), see NOTICE
+
 Version 0.9
 -----------
 * Initial Python 3 Support
