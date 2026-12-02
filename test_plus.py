@@ -165,5 +165,44 @@ class DeleteAttendanceTest(unittest.TestCase):
         self.assertEqual(sent(socket), [])
 
 
+@patch('zk.base.socket')
+@patch('zk.base.ZK_helper')
+class DeviceCommandTest(unittest.TestCase):
+
+    def test_get_option(self, helper, socket):
+        zk = connected(socket, helper, [ACK + b'~OS= Linux \x00junk'])
+        self.assertEqual(zk.get_option('~OS'), 'Linux')
+        self.assertEqual(sent(socket), [(const.CMD_OPTIONS_RRQ, b'~OS\x00')])
+
+    def test_get_option_without_equals(self, helper, socket):
+        zk = connected(socket, helper, [ACK + b'Linux\x00'])
+        self.assertEqual(zk.get_option('~OS'), 'Linux')
+
+    def test_get_os_version(self, helper, socket):
+        zk = connected(socket, helper, [ACK + b'~OS=1\x00'])
+        self.assertEqual(zk.get_os_version(), '1')
+        self.assertEqual(sent(socket)[0][1], b'~OS\x00')
+
+    def test_set_option(self, helper, socket):
+        zk = connected(socket, helper, [ACK])
+        self.assertIs(zk.set_option('Volume', 5), True)
+        self.assertEqual(sent(socket), [(const.CMD_OPTIONS_WRQ, b'Volume=5\x00')])
+
+    def test_simple_commands(self, helper, socket):
+        zk = connected(socket, helper, [ACK] * 3)
+        self.assertIs(zk.sleep(), True)
+        self.assertIs(zk.resume(), True)
+        self.assertIs(zk.clear_admin(), True)
+        self.assertEqual(sent(socket), [(const.CMD_SLEEP, b'\x00\x00'),
+                                        (const.CMD_RESUME, b'\x00\x00'),
+                                        (const.CMD_CLEAR_ADMIN, b'')])
+
+    def test_refusals_raise(self, helper, socket):
+        zk = connected(socket, helper, [NAK] * 5)
+        for call in [lambda: zk.get_option('~OS'), lambda: zk.set_option('A', 1),
+                     zk.sleep, zk.resume, zk.clear_admin]:
+            self.assertRaises(ZKErrorResponse, call)
+
+
 if __name__ == '__main__':
     unittest.main()

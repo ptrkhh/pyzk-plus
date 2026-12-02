@@ -937,6 +937,72 @@ class ZK(object):
         self.refresh_data()
         return True
 
+    def __simple_command(self, command, command_string, error):
+        cmd_response = self.__send_command(command, command_string)
+        if cmd_response.get('code') != const.CMD_ACK_OK:
+            raise ZKErrorResponse(error)
+        return True
+
+    def get_option(self, key):
+        """
+        read one device option (CMD_OPTIONS_RRQ), e.g. '~OS', '~DeviceName'
+
+        :param key: option name
+        :return: str, the option value
+        """
+        command_string = (key + '\x00').encode(self.encoding)
+        cmd_response = self.__send_command(const.CMD_OPTIONS_RRQ, command_string, 1024)
+        if cmd_response.get('code') != const.CMD_ACK_OK:
+            raise ZKErrorResponse("can't read option %s" % key)
+        value = self.__data.split(b'=', 1)[-1].split(b'\x00')[0]
+        return value.decode(self.encoding, errors='ignore').strip()
+
+    def set_option(self, key, value):
+        """
+        write one device option (CMD_OPTIONS_WRQ). EXPERIMENTAL: changes
+        the device configuration; not verified on any device.
+
+        :param key: option name
+        :param value: option value
+        :return: bool
+        """
+        command_string = ('%s=%s\x00' % (key, value)).encode(self.encoding)
+        return self.__simple_command(const.CMD_OPTIONS_WRQ, command_string, "can't set option %s" % key)
+
+    def get_os_version(self):
+        """
+        return the device OS version (option '~OS')
+
+        :return: str
+        """
+        return self.get_option('~OS')
+
+    def sleep(self):
+        """
+        put the device into idle state (CMD_SLEEP). EXPERIMENTAL.
+
+        :return: bool
+        """
+        return self.__simple_command(const.CMD_SLEEP, b'\x00\x00', "can't sleep device")
+
+    def resume(self):
+        """
+        wake the device from sleep (CMD_RESUME). EXPERIMENTAL: pyzk's
+        const.py marks this command "temporarily not to support".
+
+        :return: bool
+        """
+        return self.__simple_command(const.CMD_RESUME, b'\x00\x00', "can't resume device")
+
+    def clear_admin(self):
+        """
+        remove admin rights from every user on the device
+        (CMD_CLEAR_ADMIN). EXPERIMENTAL.
+
+        :return: bool
+        """
+        return self.__simple_command(const.CMD_CLEAR_ADMIN, b'', "can't clear admin")
+
     def test_voice(self, index=0):
         """
         play test voice:\n
