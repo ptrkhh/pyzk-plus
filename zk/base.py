@@ -809,6 +809,54 @@ class ZK(object):
         else:
             raise ZKErrorResponse("can't refresh data")
 
+    # Ported from taha-rafi/php-zkteco (MIT), see NOTICE
+    def __attendance_payload(self, user_id, timestamp, punch=0, status=1, work_code=0):
+        """
+        build the CMD_SET_DATA payload for one ATT_LOG record
+        """
+        user_id = str(user_id)
+        if not user_id or any(c in user_id for c in '\t\r\n\x00'):
+            raise ValueError("user_id must be non-empty and contain no tab, CR, LF or NUL: %r" % user_id)
+        if not isinstance(timestamp, datetime):
+            raise TypeError("timestamp must be a datetime, got %r" % (timestamp,))
+        payload = "TableName=ATT_LOG\r\nUser_PIN=%s\tVerify_Type=%d\tVerify_Time=%s\tStatus=%d\tWork_Code_ID=%d\x00" % (
+            user_id, status, timestamp.strftime('%Y-%m-%dT%H:%M:%S'), punch, work_code)
+        return payload.encode(self.encoding)
+
+    def set_attendance(self, user_id, timestamp, punch=0, status=1, work_code=0):
+        """
+        write one attendance record (punch) into the device (CMD_SET_DATA),
+        then refresh the device data. EXPERIMENTAL.
+
+        Argument names follow pyzk's Attendance fields, which taha-rafi
+        names the other way round: ``status`` is the verify type
+        (taha-rafi ``verifyType``) and ``punch`` is the in/out state
+        (taha-rafi ``state``).
+
+        A punch cannot be removed one by one. On ZKNetworkError the
+        outcome is unknown: the device may have stored the punch. Read
+        back with get_attendance() before any retry.
+
+        :param user_id: user id (PIN) as shown on the device, str or int
+        :param timestamp: python datetime, terminal-local wall time
+            (tzinfo is ignored)
+        :param punch: 0 check-in, 1 check-out (2-5 break/overtime states)
+        :param status: verify type, 1 = fingerprint
+        :param work_code: work code id
+        :return: True once the device acknowledged the record. The
+            refresh that follows is best effort; if a read-back does not
+            show the punch, call refresh_data() and read again.
+        """
+        payload = self.__attendance_payload(user_id, timestamp, punch, status, work_code)
+        cmd_response = self.__send_command(const.CMD_SET_DATA, payload)
+        if cmd_response.get('code') != const.CMD_ACK_OK:
+            raise ZKErrorResponse("can't set attendance")
+        try:
+            self.refresh_data()
+        except (ZKErrorResponse, ZKNetworkError):
+            pass
+        return True
+
     def test_voice(self, index=0):
         """
         play test voice:\n

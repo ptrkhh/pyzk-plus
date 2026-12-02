@@ -75,6 +75,9 @@ CMD_DATA            = 1501  # Transmit a data packet
 CMD_FREE_DATA       = 1502  # Clear machines opened buffer
 _CMD_PREPARE_BUFFER = 1503  # (UNDOCUMENTED) initialize buffer for partial reads!
 _CMD_READ_BUFFER    = 1504  # (UNDOCUMENTED) ready a partial chunk of data from buffer
+CMD_SET_DATA        = 3001  # Write a data record (ATT_LOG) to the machine
+CMD_TIME_ATTLOG_DELE      = 10005  # Delete attendance records in a time range
+CMD_TIMEPOINT_ATTLOG_DELE = 10006  # Delete attendance records up to a time point
 
 CMD_ACK_OK          = 2000  # Return value for order perform successfully
 CMD_ACK_ERROR       = 2001  # Return value for order perform failed
