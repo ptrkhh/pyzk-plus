@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """Tests for the pyzk-plus additions. Sockets are mocked; no device is touched."""
+import os
+import re
 import unittest
 from datetime import datetime, timedelta, timezone
 from struct import pack, unpack
 from unittest.mock import patch
 
+import zk as zk_package
 from zk import ZK, const
 from zk.exception import ZKErrorConnection, ZKErrorResponse, ZKNetworkError
 
@@ -337,6 +340,15 @@ class ReviewFixTest(unittest.TestCase):
             zk = connected(socket, helper, [ACK, ACK])
             call(zk)
             self.assertEqual(recv_size(socket, 0), 1024)
+
+
+
+class VersionTest(unittest.TestCase):
+
+    def test_version_matches_setup(self):
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'setup.py')
+        setup_version = re.search(r"version='([^']+)'", open(path).read()).group(1)
+        self.assertEqual('.'.join(map(str, zk_package.VERSION)), setup_version)
 
 
 if __name__ == '__main__':

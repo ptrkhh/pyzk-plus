@@ -12,6 +12,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
+      - run: python -m unittest test test_plus
+      - name: Tag must match package version
+        run: |
+          VERSION=$(python -c 'import zk; print(".".join(map(str, zk.VERSION)))')
+          test "${GITHUB_REF_NAME#v}" = "$VERSION" || { echo "tag $GITHUB_REF_NAME != version $VERSION"; exit 1; }
       - run: python -m pip install build
       - run: python -m build
       - uses: actions/upload-artifact@v4

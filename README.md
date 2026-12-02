@@ -72,7 +72,7 @@ the result.
 ## License
 
 GPL-2.0, like pyzk. The ported methods come from taha-rafi/php-zkteco (MIT);
-see [NOTICE](NOTICE).
+see [NOTICE](https://github.com/ptrkhh/pyzk-plus/blob/master/NOTICE).
 
 ---
 
